@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>每日作业</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div id="app">
+
+    <!-- ========== HOME: Calendar Only ========== -->
+    <div v-if="currentPage === 'home'">
+        <div class="page-header">
+            <h2>每日作业</h2>
+            <div class="header-actions">
+                <button class="icon-btn" @click="openAdmin" title="管理">&#9881;</button>
+            </div>
+        </div>
+
+        <div class="calendar-card">
+            <div class="calendar-header">
+                <button @click="prevMonth">&lt;</button>
+                <h3>{{ calendarMonthLabel }}</h3>
+                <button @click="nextMonth">&gt;</button>
+            </div>
+            <div class="calendar-grid">
+                <div class="day-header" v-for="d in ['日','月','火','水','木','金','土']" :key="d">{{ d }}</div>
+                <div v-for="(day, idx) in calendarDays" :key="idx"
+                     class="day-cell"
+                     :class="{
+                         'other-month': !day.current,
+                         'today': day.date === todayStr,
+                         'selected': day.date === selectedDate,
+                         'day-completed': day.current && monthStars[day.date] && monthStars[day.date].completed_tasks > 0 && monthStars[day.date].completed_tasks === monthStars[day.date].total_tasks,
+                         'day-partial': day.current && monthStars[day.date] && monthStars[day.date].completed_tasks > 0 && monthStars[day.date].completed_tasks < monthStars[day.date].total_tasks
+                     }"
+                     @click="openDate(day.date)">
+                    <div class="day-num">{{ day.day }}</div>
+                    <div v-if="day.current && monthStars[day.date] && monthStars[day.date].stars > 0" class="day-stars">
+                        {{ monthStars[day.date].stars }}&#9733;
+                    </div>
+                </div>
+            </div>
+            <div class="calendar-today-btn">
+                <button class="btn btn-outline btn-sm" @click="goToday">今天</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========== TASKS PAGE ========== -->
+    <div v-if="currentPage === 'tasks'">
+        <div class="task-page-header">
+            <button class="btn btn-outline btn-sm" @click="currentPage = 'home'">&lt; 日历</button>
+            <h2>{{ selectedDate }} ({{ selectedDayOfWeek }})</h2>
+        </div>
+
+        <!-- Star summary -->
+        <div class="stars-summary-bar">
+            <span>今日星星:</span>
+            <span class="star-count">{{ stars.stars }} / {{ stars.max_stars }}</span>
+        </div>
+
+        <!-- Incomplete tasks -->
+        <div v-if="incompleteTasks.length > 0">
+            <div class="section-title">未完成 ({{ incompleteTasks.length }})</div>
+            <div class="card" style="padding: 0;">
+                <div v-for="task in incompleteTasks" :key="task.id" class="task-item">
+                    <div class="task-check" @click="toggleTask(task)">
+                        <span v-if="task.completed">&#10003;</span>
+                    </div>
+                    <div class="task-info">
+                        <div class="task-label">{{ task.label }}</div>
+                        <div class="task-meta">
+                            <span v-if="task.duration_minutes > 0" class="tag tag-required">{{ task.duration_minutes }}分钟</span>
+                            <span v-if="task.skippable" class="tag tag-skip">可跳过</span>
+                        </div>
+                        <div v-if="task.plan_item" class="task-plan-info">
+                            今天: {{ task.plan_item.title }}
+                        </div>
+
+                        <!-- Inline diary -->
+                        <div v-if="task.task_mode === 'diary'" class="diary-inline">
+                            <textarea class="diary-textarea" v-model="diaryContent"
+                                      placeholder="今日の日記を書いてください..." lang="ja"></textarea>
+                            <div class="mt-8" style="text-align: right;">
+                                <button class="btn btn-primary btn-sm" @click="saveDiary">保存日记</button>
+                            </div>
+                            <!-- Review diaries for weekends -->
+                            <div v-if="reviewDiaries.length > 0" class="mt-8">
+                                <div style="font-size: 12px; color: var(--warning); font-weight: 600; margin-bottom: 4px;">复习日记:</div>
+                                <div v-for="rd in reviewDiaries" :key="rd.id" class="review-card">
+                                    <div class="review-label">{{ rd.date }}</div>
+                                    <div class="review-content">{{ rd.content }}</div>
+                                    <div class="mt-8">
+                                        <button class="btn btn-sm"
+                                                :class="rd._recited ? 'btn-success' : 'btn-outline'"
+                                                @click="markReviewRecited(rd, !rd._recited)">
+                                            {{ rd._recited ? '已背诵' : '标记已背诵' }}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Star indicator -->
+                    <div class="task-stars">
+                        <span class="star" :class="{ earned: task.quality_stars >= 1 }">&#9733;</span>
+                        <span v-if="task.task_mode !== 'checkbox' || task.task_type === 'cram'" class="star" :class="{ earned: task.quality_stars >= 2 }">&#9733;</span>
+                    </div>
+
+                    <div class="task-actions">
+                        <button v-if="task.task_mode === 'recording'" class="btn btn-primary btn-sm" @click="openRecording(task)">录音</button>
+                        <button v-if="task.skippable && !task.skipped" class="btn btn-outline btn-sm" @click="skipTask(task)">跳过</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Completed tasks -->
+        <div v-if="completedTasks.length > 0">
+            <div class="section-title">已完成 ({{ completedTasks.length }})</div>
+            <div class="card" style="padding: 0;">
+                <div v-for="task in completedTasks" :key="task.id" class="task-item" style="opacity: 0.65;">
+                    <div class="task-check" :class="{ checked: task.completed, skipped: task.skipped }"
+                         @click="toggleTask(task)">
+                        <span v-if="task.completed">&#10003;</span>
+                        <span v-else-if="task.skipped">&#8212;</span>
+                    </div>
+                    <div class="task-info">
+                        <div class="task-label" style="text-decoration: line-through;">{{ task.label }}</div>
+                        <div class="task-meta">
+                            <span v-if="task.skipped" class="tag tag-skip">已跳过</span>
+                        </div>
+                    </div>
+                    <div class="task-stars">
+                        <span class="star" :class="{ earned: task.quality_stars >= 1 }">&#9733;</span>
+                        <span v-if="task.task_mode !== 'checkbox' || task.task_type === 'cram'" class="star" :class="{ earned: task.quality_stars >= 2 }">&#9733;</span>
+                    </div>
+                    <div class="task-actions">
+                        <button v-if="task.task_mode === 'recording'" class="btn btn-outline btn-sm" @click="openRecording(task)">查看</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div v-if="!loading && tasks.length === 0" class="card text-center" style="color: var(--text-light);">
+            今天没有任务
+        </div>
+    </div>
+
+    <!-- ========== RECORDING PAGE ========== -->
+    <div v-if="currentPage === 'recording'" class="recording-page">
+        <div class="page-header">
+            <button class="btn btn-outline btn-sm" @click="backFromRecording" :disabled="isRecording">&lt; 返回</button>
+            <h2>{{ recordingTask ? recordingTask.label : '录音' }}</h2>
+        </div>
+
+        <div v-if="recordingTask && recordingTask.plan_item" class="card mb-12" style="text-align: left;">
+            <div style="font-size: 13px; color: var(--text-light);">今天的内容:</div>
+            <div style="font-size: 15px; font-weight: 500;">{{ recordingTask.plan_item.title }}</div>
+        </div>
+
+        <!-- Timer circle -->
+        <div class="progress-ring">
+            <svg width="220" height="220" viewBox="0 0 220 220">
+                <circle class="bg" cx="110" cy="110" r="96"/>
+                <circle class="fill" :class="{ done: timeProgress >= 100 }"
+                        cx="110" cy="110" r="96"
+                        :stroke-dasharray="603.19"
+                        :stroke-dashoffset="603.19 * (1 - timeProgress / 100)"/>
+            </svg>
+            <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);">
+                <div class="record-timer" :class="{ 'over-time': recordingSeconds >= requiredSeconds && requiredSeconds > 0 }">
+                    {{ recordingTimeFormatted }}
+                </div>
+                <div style="font-size: 13px; color: var(--text-light);">
+                    目标: {{ formatTime(requiredSeconds) }}
+                </div>
+            </div>
+        </div>
+
+        <!-- Record button -->
+        <div>
+            <button v-if="!isRecording" class="record-btn" @click="startRecording">&#9679;</button>
+            <button v-else class="record-btn recording" @click="stopRecording">
+                <div class="stop-icon"></div>
+            </button>
+            <div style="font-size: 13px; color: var(--text-light); margin-top: 8px;">
+                {{ isRecording ? '录音中... 点击停止' : '点击开始录音' }}
+            </div>
+        </div>
+
+        <!-- Transcribing -->
+        <div v-if="transcribing" class="mt-16 text-center">
+            <div class="loading-spinner"></div>
+            <div style="margin-top: 8px; font-size: 13px; color: var(--text-light);">正在转写语音...</div>
+        </div>
+
+        <!-- Transcript result -->
+        <div v-if="transcriptResult && !transcribing">
+            <div class="section-title">转写结果 ({{ transcriptResult.language }})</div>
+            <div class="transcript-box">{{ transcriptResult.text }}</div>
+
+            <div v-if="comparisonResult" class="comparison-box">
+                <div class="text-center mb-8">
+                    <span class="similarity-badge"
+                          :class="{ high: comparisonResult.similarity >= 70, medium: comparisonResult.similarity >= 40, low: comparisonResult.similarity < 40 }">
+                        {{ comparisonResult.similarity }}% 相似度
+                    </span>
+                </div>
+                <div style="font-size: 13px;">
+                    匹配词数: {{ comparisonResult.matched_count }} / {{ comparisonResult.total_ref_words }}
+                </div>
+                <div v-if="comparisonResult.missed.length > 0" style="font-size: 12px; margin-top: 4px; color: var(--danger);">
+                    遗漏: {{ comparisonResult.missed.slice(0, 20).join(', ') }}
+                </div>
+            </div>
+        </div>
+
+        <!-- Previous recordings -->
+        <div v-if="recordingTask && recordingTask.recordings && recordingTask.recordings.length > 0" class="mt-16">
+            <div class="section-title">历史录音</div>
+            <div class="card" style="padding: 8px;">
+                <div v-for="rec in recordingTask.recordings" :key="rec.id" style="padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px;">
+                    <div class="flex-between">
+                        <span>{{ Math.round(rec.duration_seconds) }}秒</span>
+                        <audio :src="'/data/recordings/' + rec.filename" controls style="height: 28px;"></audio>
+                    </div>
+                    <div v-if="rec.transcript" style="margin-top: 4px; color: var(--text-light); font-size: 12px;">
+                        {{ rec.transcript.substring(0, 100) }}...
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========== ADMIN PAGE ========== -->
+    <div v-if="currentPage === 'admin'">
+        <div class="page-header">
+            <button class="btn btn-outline btn-sm" @click="currentPage = 'home'">&lt; 返回</button>
+            <h2>管理</h2>
+        </div>
+
+        <!-- Login -->
+        <div v-if="!adminAuthed" class="password-form">
+            <div style="font-size: 48px; margin-bottom: 16px;">&#128274;</div>
+            <input type="password" v-model="adminPassword" placeholder="输入家长密码" @keyup.enter="adminLogin">
+            <button class="btn btn-primary btn-lg" @click="adminLogin" style="width: 100%;">登录</button>
+        </div>
+
+        <div v-else class="admin-page">
+
+            <!-- Tab bar -->
+            <div class="tab-bar">
+                <button class="tab-item" :class="{ active: adminTab === 'goals' }" @click="adminTab = 'goals'">&#9733; 目标管理</button>
+                <button class="tab-item" :class="{ active: adminTab === 'plans' }" @click="adminTab = 'plans'">&#128197; 周计划</button>
+                <button class="tab-item" :class="{ active: adminTab === 'stats' }" @click="adminTab = 'stats'">&#128200; 统计</button>
+            </div>
+
+            <!-- === Goals Management === -->
+            <div v-if="adminTab === 'goals'" class="admin-section">
+                <div class="admin-section-title">&#9733; 目标管理</div>
+
+                <!-- Add goal -->
+                <div class="card">
+                    <div class="form-group">
+                        <label>目标名称</label>
+                        <input v-model="newGoal.name" placeholder="例: 买一本漫画书">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>奖励内容</label>
+                            <input v-model="newGoal.reward" placeholder="例: 去书店挑一本">
+                        </div>
+                        <div class="form-group">
+                            <label>所需星星数</label>
+                            <input type="number" v-model.number="newGoal.stars_required" min="1">
+                        </div>
+                    </div>
+                    <button class="btn btn-primary" @click="addGoal">添加目标</button>
+                </div>
+
+                <!-- Goals list -->
+                <div v-for="goal in goals" :key="goal.id" class="goal-card" :class="{ achieved: goal.achieved }">
+                    <div class="flex-between">
+                        <div>
+                            <div class="goal-name">{{ goal.name }}</div>
+                            <div v-if="goal.reward" class="goal-reward">奖励: {{ goal.reward }}</div>
+                        </div>
+                        <button class="btn btn-danger btn-sm" @click="removeGoal(goal.id)">删除</button>
+                    </div>
+                    <div class="goal-progress-track mt-8">
+                        <div class="goal-progress-fill" :style="{ width: Math.min(100, (totalStars / goal.stars_required) * 100) + '%' }"></div>
+                    </div>
+                    <div class="goal-meta mt-8">
+                        {{ Math.min(totalStars, goal.stars_required) }} / {{ goal.stars_required }} 星星
+                        <span v-if="goal.achieved"> &mdash; 已达成!</span>
+                        <span v-else> &mdash; 还需 {{ Math.max(0, goal.stars_required - totalStars) }} 颗</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- === Plans Management === -->
+            <div v-if="adminTab === 'plans'" class="admin-section">
+                <div class="admin-section-title">&#128197; 周计划管理</div>
+
+                <div class="card">
+                    <div class="form-group">
+                        <label>计划名称</label>
+                        <input v-model="newPlan.name" placeholder="例: 第5周计划">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>开始日期</label>
+                            <input type="date" v-model="newPlan.start_date">
+                        </div>
+                        <div class="form-group">
+                            <label>结束日期</label>
+                            <input type="date" v-model="newPlan.end_date">
+                        </div>
+                    </div>
+                    <button class="btn btn-primary" @click="createNewPlan">创建计划</button>
+                </div>
+
+                <div v-for="plan in plans" :key="plan.id" class="plan-card" @click="openPlan(plan.id)">
+                    <div class="flex-between">
+                        <div>
+                            <div style="font-weight: 600;">{{ plan.name || '周计划' }}</div>
+                            <div style="font-size: 12px; color: var(--text-light);">{{ plan.start_date }} ~ {{ plan.end_date }}</div>
+                        </div>
+                        <button class="btn btn-danger btn-sm" @click.stop="deletePlan(plan.id)">删除</button>
+                    </div>
+                </div>
+
+                <!-- Plan detail -->
+                <div v-if="currentPlan" class="card mt-12">
+                    <h3 style="font-size: 15px; margin-bottom: 12px;">{{ currentPlan.name || '周计划' }} 详情</h3>
+
+                    <div style="background: #F9F9F9; border-radius: 8px; padding: 12px; margin-bottom: 12px;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>日期</label>
+                                <input type="date" v-model="newPlanItem.date">
+                            </div>
+                            <div class="form-group">
+                                <label>科目</label>
+                                <select v-model="newPlanItem.subject">
+                                    <option value="chinese_read">中文朗读</option>
+                                    <option value="japanese_read">日语朗读</option>
+                                    <option value="english_read">英语朗读</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label>标题/内容</label>
+                            <input v-model="newPlanItem.title" placeholder="例: Little Fox 第9集">
+                        </div>
+                        <div class="form-group">
+                            <label>参考原文 (可选)</label>
+                            <textarea v-model="newPlanItem.reference_text" rows="3" placeholder="手动输入参考文本..."></textarea>
+                        </div>
+                        <div class="form-group">
+                            <label>视频文件 (可选，用于自动提取参考文本)</label>
+                            <div class="file-upload-area">
+                                <input type="file" accept="video/*" @change="onPlanItemFileChange($event)">
+                                <div v-if="newPlanItemVideoFile" class="file-name">已选择: {{ newPlanItemVideoFile.name }}</div>
+                            </div>
+                        </div>
+                        <button class="btn btn-primary btn-sm" @click="addPlanItem">添加</button>
+                    </div>
+
+                    <div v-for="item in planItems" :key="item.id" class="plan-item-row">
+                        <div style="flex: 1;">
+                            <span class="tag" :class="{
+                                'subject-chinese': item.subject === 'chinese_read',
+                                'subject-japanese': item.subject === 'japanese_read',
+                                'subject-english': item.subject === 'english_read'
+                            }">{{ item.subject === 'chinese_read' ? '中文' : item.subject === 'japanese_read' ? '日语' : '英语' }}</span>
+                            <span style="font-weight: 500; margin-left: 4px;">{{ item.title }}</span>
+                            <div style="font-size: 11px; color: var(--text-light);">{{ item.date }}</div>
+                            <div v-if="item.reference_text" style="font-size: 11px; color: var(--success);">已有参考原文</div>
+                        </div>
+                        <div style="display: flex; flex-direction: column; gap: 4px;">
+                            <label class="btn btn-outline btn-sm" style="cursor: pointer;">
+                                上传视频
+                                <input type="file" accept="video/*" style="display: none;" @change="uploadVideoForItem(item.id, $event)">
+                            </label>
+                            <button class="btn btn-danger btn-sm" @click="removePlanItem(item.id)">删除</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- === Statistics === -->
+            <div v-if="adminTab === 'stats'" class="admin-section">
+                <div class="admin-section-title">&#128200; 统计</div>
+
+                <div class="card">
+                    <div class="form-row mb-8">
+                        <div class="form-group">
+                            <label>开始</label>
+                            <input type="date" v-model="statsRange.start" @change="loadStats">
+                        </div>
+                        <div class="form-group">
+                            <label>结束</label>
+                            <input type="date" v-model="statsRange.end" @change="loadStats">
+                        </div>
+                    </div>
+                </div>
+
+                <div v-if="stats">
+                    <div class="stat-card">
+                        <div class="stat-icon">&#9989;</div>
+                        <div>
+                            <div class="stat-value">{{ stats.task_stats.completed || 0 }} / {{ stats.task_stats.total || 0 }}</div>
+                            <div class="stat-label">任务完成率 {{ stats.task_stats.total ? Math.round((stats.task_stats.completed / stats.task_stats.total) * 100) : 0 }}%</div>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon">&#127908;</div>
+                        <div>
+                            <div class="stat-value">{{ stats.recording_stats.length > 0 ? Math.round(stats.recording_stats.reduce((a, b) => a + b.total_seconds, 0) / 60) : 0 }} 分钟</div>
+                            <div class="stat-label">录音总时长</div>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon">&#128221;</div>
+                        <div>
+                            <div class="stat-value">{{ stats.diary_streak }} 天</div>
+                            <div class="stat-label">日记连续天数</div>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon">&#9733;</div>
+                        <div>
+                            <div class="stat-value" style="color: var(--star-color);">{{ stats.total_stars }}</div>
+                            <div class="stat-label">累计星星总数</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========== Persistent Goal Progress Bar ========== -->
+    <div class="goal-bar">
+        <div v-if="currentGoal" class="goal-bar-icon">&#9733;</div>
+        <div v-if="currentGoal" class="goal-bar-info">
+            <div class="goal-bar-name">{{ currentGoal.name }}</div>
+            <div v-if="currentGoal.reward" class="goal-bar-reward">{{ currentGoal.reward }}</div>
+        </div>
+        <div v-if="currentGoal" class="goal-bar-progress">
+            <div class="goal-progress-track">
+                <div class="goal-progress-fill"
+                     :style="{ width: Math.min(100, (goalTotalStars / currentGoal.stars_required) * 100) + '%' }"></div>
+            </div>
+        </div>
+        <div v-if="currentGoal" class="goal-bar-count">
+            {{ goalTotalStars }} / {{ currentGoal.stars_required }}
+        </div>
+        <div v-else class="goal-bar-empty">
+            &#9733; 累计 {{ goalTotalStars }} 星星
+        </div>
+    </div>
+
+</div>
+
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script src="/static/js/api.js?v=2"></script>
+<script src="/static/js/recorder.js?v=3"></script>
+<script src="/static/js/app.js?v=3"></script>
+</body>
+</html>
